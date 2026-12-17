@@ -1,0 +1,12 @@
+# Never commit raw Kaggle datasets
+data/raw/
+*.csv
+*.zip
+
+# Python & Node artifacts
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+.DS_Store
+exported_models/
