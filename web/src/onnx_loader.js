@@ -30,8 +30,7 @@ export const ADOPTION_SPEED_LABELS = {
 };
 
 const MODEL_PATHS = {
-  pawpularity: './models/pawpularity.onnx',
-  flags12: './models/flags12.onnx',
+  vision: './models/pawboost_vision.onnx',
   adoptionSpeed: './models/adoption_speed.onnx'
 };
 
@@ -50,17 +49,27 @@ export class InferenceEngine {
 
     try {
       const headChecks = await Promise.all(
-        Object.values(MODEL_PATHS).map((p) => fetch(p, { method: 'HEAD' }).then((r) => r.ok))
+        Object.values(MODEL_PATHS).map((p) =>
+          fetch(p, { method: 'HEAD' })
+            .then((r) => r.ok)
+            .catch(() => false)
+        )
       );
-      if (headChecks.every(Boolean)) {
-        this.sessions.pawpularity = await ort.InferenceSession.create(MODEL_PATHS.pawpularity);
-        this.sessions.flags12 = await ort.InferenceSession.create(MODEL_PATHS.flags12);
-        this.sessions.adoptionSpeed = await ort.InferenceSession.create(MODEL_PATHS.adoptionSpeed);
+      if (headChecks[0]) {
+        this.sessions.vision = await ort.InferenceSession.create(MODEL_PATHS.vision, {
+          executionProviders: ['wasm']
+        });
+        if (headChecks[1]) {
+          this.sessions.adoptionSpeed = await ort.InferenceSession.create(MODEL_PATHS.adoptionSpeed, {
+            executionProviders: ['wasm']
+          });
+        }
         this.mode = 'ONNX';
       } else {
         this.mode = 'MOCK';
       }
-    } catch {
+    } catch (err) {
+      console.warn('ONNX init failed, using MOCK:', err);
       this.mode = 'MOCK';
     }
     return this.mode;
@@ -70,8 +79,12 @@ export class InferenceEngine {
    * Run Pawpularity, 12-flag, Adoption Speed, and Fundraising Calibration.
    */
   async predict({ imageStats, imageTensor, profileFeatures }) {
-    if (this.mode === 'ONNX' && this.sessions.pawpularity && imageTensor) {
-      return this._runOnnxInference({ imageStats, imageTensor, profileFeatures });
+    if (this.mode === 'ONNX' && this.sessions.vision && imageTensor) {
+      try {
+        return await this._runOnnxInference({ imageStats, imageTensor, profileFeatures });
+      } catch (err) {
+        console.error('ONNX inference failed, falling back to MOCK:', err);
+      }
     }
     return this._runMockInference({ imageStats, profileFeatures });
   }
@@ -79,18 +92,20 @@ export class InferenceEngine {
   async _runOnnxInference({ imageStats, imageTensor, profileFeatures }) {
     const ort = globalThis.ort;
     const imgTensor = new ort.Tensor('float32', imageTensor, [1, 3, 224, 224]);
-    const pawOut = await this.sessions.pawpularity.run({ input: imgTensor });
-    const flagsOut = await this.sessions.flags12.run({ input: imgTensor });
+    const v = await this.sessions.vision.run({ input: imgTensor });
 
-    const rawPaw = Number(Object.values(pawOut)[0].data[0]);
+    const pawOut = v.pawpularity || Object.values(v)[0];
+    const flagsOut = v.flags || Object.values(v)[1];
+    const rawPaw = Number(pawOut.data[0]);
     const pawpularity = Math.round(Math.max(1, Math.min(100, rawPaw)));
 
-    const flagData = Object.values(flagsOut)[0].data;
+    const flagData = flagsOut.data;
     const flags = {};
     COMPOSITION_FLAGS.forEach((name, idx) => {
       flags[name] = Number(flagData[idx]) > 0.5;
     });
 
+    // AdoptionSpeed model input (8 single-profile features; must match notebook order)
     const tabArray = Float32Array.from([
       profileFeatures.isDog,
       profileFeatures.ageMonths,
@@ -99,13 +114,32 @@ export class InferenceEngine {
       profileFeatures.sterilized,
       profileFeatures.feeRM,
       profileFeatures.descChars,
-      profileFeatures.descWords,
-      pawpularity
+      profileFeatures.descWords
     ]);
-    const tabTensor = new ort.Tensor('float32', tabArray, [1, tabArray.length]);
-    const adoptOut = await this.sessions.adoptionSpeed.run({ input: tabTensor });
-    const speedRaw = Number(Object.values(adoptOut)[0].data[0]);
-    const adoptionSpeed = Math.max(0, Math.min(4, Math.round(speedRaw)));
+
+    let adoptionSpeed = null;
+    if (this.sessions.adoptionSpeed) {
+      try {
+        const tabTensor = new ort.Tensor('float32', tabArray, [1, tabArray.length]);
+        const adoptOut = await this.sessions.adoptionSpeed.run({ input: tabTensor });
+        const speedRaw = Number(Object.values(adoptOut)[0].data[0]);
+        adoptionSpeed = Math.max(0, Math.min(4, Math.round(speedRaw)));
+      } catch (err) {
+        console.warn('adoption_speed ONNX failed:', err);
+      }
+    }
+    if (adoptionSpeed === null) {
+      // heuristic fallback if the adoption model is missing
+      let s = 1.8;
+      if (profileFeatures.ageMonths <= 6) s -= 0.7;
+      if (profileFeatures.ageMonths >= 60) s += 1.2;
+      if (profileFeatures.vaccinated) s -= 0.3;
+      if (profileFeatures.sterilized) s -= 0.3;
+      if (profileFeatures.feeRM > 100) s += 0.4;
+      if (profileFeatures.descWords >= 15) s -= 0.3;
+      if (pawpularity >= 60) s -= 0.4;
+      adoptionSpeed = Math.max(0, Math.min(4, Math.round(s)));
+    }
 
     return this._buildInsights({ pawpularity, flags, adoptionSpeed, profileFeatures, imageStats });
   }
