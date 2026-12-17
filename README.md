@@ -2,6 +2,10 @@
 
 > **Zero-server, browser-native pet fundraising & photo-coaching studio** built for the [PetFinder.my – AI Fur Good](https://www.kaggle.com) Kaggle Hackathon (2026-12-15 ~ 2027-02-28 UTC).
 
+- **Live demo (GitHub Pages):** https://wls723-spec.github.io/petfinder-fur-good/
+- **v1 training results & validation metrics:** [`docs/RESULTS.md`](docs/RESULTS.md)
+- **ONNX bundle (in `web/models/`, 4.45 MB total):** `pawboost_vision.onnx` (3.58 MB), `adoption_speed.onnx` (0.87 MB)
+
 ## Core Idea
 Rescuers and shelters upload a pet photo and short story. Everything runs **100% client-side in the browser** (zero inference server cost, static hosting only):
 
